@@ -2,6 +2,8 @@
 
 PowerShell script to detect indicators of compromise (IOCs) from the **Chrysalis backdoor**, deployed by the Chinese APT group **Lotus Blossom** through a supply chain attack on [Notepad++](https://notepad-plus-plus.org/) (June–December 2025).
 
+> **This script is read-only** — it does not modify, delete, or create anything on your system (unless you explicitly request an HTML report with `-ReportPath`).
+
 ## Background
 
 In February 2026, [Rapid7 Labs](https://www.rapid7.com/blog/post/tr-chrysalis-backdoor-dive-into-lotus-blossoms-toolkit/) published a detailed analysis of a sophisticated backdoor dubbed *Chrysalis*, delivered through a compromised Notepad++ update infrastructure. The attackers gained access to the hosting provider's server and selectively redirected update traffic to malicious servers, delivering a full-featured backdoor with remote shell, file exfiltration, and persistence capabilities.
@@ -10,14 +12,59 @@ In February 2026, [Rapid7 Labs](https://www.rapid7.com/blog/post/tr-chrysalis-ba
 
 **Who is at risk:** Anyone who updated Notepad++ via the built-in updater (GUP.exe) between June and December 2025 — particularly users in Southeast Asia and Central America (government, telecom, aviation, critical infrastructure, and media sectors).
 
-More information:
+### References
+
 - [Rapid7 — The Chrysalis Backdoor: A Deep Dive into Lotus Blossom's toolkit](https://www.rapid7.com/blog/post/tr-chrysalis-backdoor-dive-into-lotus-blossoms-toolkit/)
 - [Notepad++ — Hijacked Incident Info Update](https://notepad-plus-plus.org/news/hijacked-incident-info-update/)
 - [Kaspersky — Notepad++ Supply Chain Attack](https://securelist.com/notepad-supply-chain-attack/118708/)
 
-## What This Script Does
+## Prerequisites
 
-The scanner performs **12 read-only checks** — it does not modify, delete, or create anything on your system (unless you explicitly request an HTML report).
+- **Windows 10/11** or Windows Server 2016+
+- **PowerShell 5.1** or later (pre-installed on Windows 10+)
+- **Administrator privileges** — required for full functionality:
+  - Security Event Log access (Event 4688)
+  - Service enumeration details
+  - WMI subscription queries
+  - Windows Firewall log access
+  - The script will still run without admin, but some checks may return incomplete results
+
+## Quick Start
+
+### 1. Allow script execution (required once per session)
+
+PowerShell blocks unsigned scripts by default. Run this to allow execution for the current session only:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+```
+
+> This only affects the current PowerShell window and resets when you close it.
+
+### 2. Run as Administrator
+
+Right-click PowerShell → **Run as Administrator**, then:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+cd "$env:USERPROFILE\Desktop"
+.\Invoke-ChrysalisScan.ps1
+```
+
+### 3. Optional parameters
+
+```powershell
+# Generate an HTML report
+.\Invoke-ChrysalisScan.ps1 -ReportPath "$env:USERPROFILE\Desktop\chrysalis_report.html"
+
+# Skip Event Log scanning (faster, no admin needed)
+.\Invoke-ChrysalisScan.ps1 -SkipEventLogs
+
+# Combine both
+.\Invoke-ChrysalisScan.ps1 -SkipEventLogs -ReportPath ".\report.html"
+```
+
+## What This Script Checks
 
 | # | Check | What it looks for |
 |---|-------|-------------------|
@@ -30,10 +77,34 @@ The scanner performs **12 read-only checks** — it does not modify, delete, or 
 | 6 | Network | Active TCP connections to known C2 IP addresses |
 | 7 | DNS Cache | Recent lookups for C2 domains |
 | 8 | Processes | Running processes matching backdoor names/paths |
-| 9 | Notepad++ | Version check — versions below 8.8.9 are vulnerable |
+| 9 | Notepad++ Version | Versions below 8.8.9 are vulnerable |
+| 9b | Digital Signatures | Authenticode verification of `notepad++.exe` and `GUP.exe` |
 | 10 | Event Logs | Security (4688) and Sysmon (Events 1, 3, 22) for IOC patterns |
 | 11 | Scheduled Tasks | Task actions referencing malicious paths |
 | 12 | Hosts File | Whether C2 domains are already blocked |
+| 13 | Startup Folders | User and system Startup directories for malicious entries |
+| 14 | WMI Persistence | WMI event subscriptions (EventFilter, CommandLine/ActiveScript consumers) |
+| 15 | Firewall Log | Historical connections to C2 IPs in Windows Firewall logs |
+
+## Output
+
+The scanner uses color-coded console output:
+
+| Icon | Color | Meaning |
+|------|-------|---------|
+| `[OK]` | Green | Clean — no issues |
+| `[i]` | Blue | Informational — known safe apps, recommendations |
+| `[!]` | Yellow | Warning — e.g., vulnerable Notepad++ version |
+| `[!!!]` | Red | Critical — potential compromise indicator |
+
+If critical or warning findings are detected, the summary includes specific IOCs for firewall log checks:
+
+```
+CHECK FIREWALL/MIKROTIK LOGS FOR THESE IOCs:
+   C2 IPs:     61.4.102.97 | 95.179.213.0 | 59.110.7.32 | 124.222.137.114
+   C2 Domains: api.skycloudcenter.com | api.wiresguard.com
+   Ports:      443 (HTTPS), 8880, 9999
+```
 
 ## Known IOCs
 
@@ -58,7 +129,7 @@ The scanner performs **12 read-only checks** — it does not modify, delete, or 
 | `BluetoothService` (encrypted shellcode) | `77bfea78def679aa1117f569a35e8fd1542df21f7e00e27f192c907e61d63a2e` |
 | Loader 1 | `0a9b8df968df41920b6ff07785cbfebe8bda29e6b512c94a3b2a83d10014d2fd` |
 | Loader 2 | `e7cd605568c38bd6e0aba31045e1633205d0598c607a855e2e1bca4cca1c6eda` |
-| Loader 3 (`ConsoleApplication2.exe`) | `b4169a831292e245ebdffedd5820584d73b129411546e7d3eccf4663d5fc5be3` |
+| Loader 3 | `b4169a831292e245ebdffedd5820584d73b129411546e7d3eccf4663d5fc5be3` |
 | Loader 4 | `fcc2765305bcd213b7558025b2039df2265c3e0b6401e4833123c461df2de51a` |
 
 ### Other Indicators
@@ -68,48 +139,8 @@ The scanner performs **12 read-only checks** — it does not modify, delete, or 
 | Mutex | `Global\Jdhfv_1.0.1` |
 | Hidden directory | `%AppData%\Bluetooth` |
 | DLL sideloading | `log.dll` loaded by renamed Bitdefender binary |
-| Tiny C Compiler | `svchost.exe` in `ProgramData\USOShared` (renamed `tcc.exe`) |
-
-## Usage
-
-### Basic scan (console output)
-
-```powershell
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-.\Invoke-ChrysalisScan.ps1
-```
-
-### With HTML report
-
-```powershell
-.\Invoke-ChrysalisScan.ps1 -ReportPath "$env:USERPROFILE\Desktop\chrysalis_report.html"
-```
-
-### Quick scan (skip event logs)
-
-```powershell
-.\Invoke-ChrysalisScan.ps1 -SkipEventLogs
-```
-
-> **Note:** Run as Administrator for full access to Security event logs and service details.
-
-## Output
-
-The scanner uses color-coded output:
-
-- 🟢 `[OK]` — Clean, no issues
-- 🔵 `[i]` — Informational (known safe apps, recommendations)
-- 🟡 `[!]` — Warning (e.g., vulnerable Notepad++ version)
-- 🔴 `[!!!]` — Critical finding (potential compromise indicator)
-
-The summary includes specific IOCs for firewall/router log checks:
-
-```
-CHECK FIREWALL/MIKROTIK LOGS FOR THESE IOCs:
-   C2 IPs:     61.4.102.97 | 95.179.213.0 | 59.110.7.32 | 124.222.137.114
-   C2 Domains: api.skycloudcenter.com | api.wiresguard.com
-   Ports:      443 (HTTPS), 8880, 9999
-```
+| Cobalt Strike | `svchost.exe` in `ProgramData\USOShared` (renamed `tcc.exe`) |
+| Notepad++ signer | `Don Ho` — any other signer on Notepad++ binaries is suspicious |
 
 ## MikroTik Firewall Rules
 
@@ -137,22 +168,42 @@ If the scanner detects critical findings:
 1. **Disconnect** the machine from the network immediately
 2. **Do NOT shut down** — preserve volatile evidence (RAM, network state)
 3. **Capture a memory dump** using tools like [winpmem](https://github.com/Velocidex/WinPmem)
-4. **Check firewall logs** for connections to the C2 IPs/domains listed above
+4. **Check firewall logs** for connections to the C2 IPs and domains listed above
 5. **Engage incident response** — this is a state-sponsored APT, not commodity malware
 
 ## Limitations
 
 - The scanner checks for **known IOCs only** — a customized or updated variant may not be detected
 - Locked files (in use by other processes) are silently skipped during hash scanning
-- DNS cache entries are volatile and may have been flushed
-- Without Sysmon installed, event log coverage is limited to Security log process creation events (4688)
+- DNS cache entries are volatile and may have been flushed since the last reboot
+- Without Sysmon installed, event log coverage is limited to Security log (Event 4688)
+- Windows Firewall logging is disabled by default — the scanner will note this if no log is found
 - The attack was **highly targeted** — most Notepad++ users were not affected
 
-## Requirements
+## Changelog
 
-- Windows 10/11 or Windows Server 2016+
-- PowerShell 5.1 or later
-- Administrator privileges recommended (for full event log and service access)
+### v1.4 (2026-02-06)
+- Added Authenticode signature verification for Notepad++ binaries (notepad++.exe, GUP.exe)
+- Added Startup folder scanning (user and system)
+- Added WMI event subscription persistence check
+- Added Windows Firewall log analysis for historical C2 connections
+- Updated README with execution policy and admin requirements
+
+### v1.3
+- Added whitelist for known legitimate apps (Viber, Teams, Zoom, etc.) to reduce false positives
+- Improved summary with specific C2 IOCs for firewall/MikroTik log checks
+- Removed raw object dump after scan completion
+
+### v1.2
+- Fixed noisy error output during hash scanning of locked files
+- Added progress indicator per directory
+
+### v1.1
+- Fixed PowerShell HTML template quoting issues
+- Removed Unicode characters causing encoding problems
+
+### v1.0
+- Initial release with 12 detection modules
 
 ## License
 
@@ -160,7 +211,7 @@ MIT License — free to use, modify, and distribute.
 
 ## Credits
 
-- **Rapid7 Labs** and **Rapid7 MDR** — original Chrysalis backdoor analysis
+- **Rapid7 Labs** — original Chrysalis backdoor analysis
 - **Kaspersky** — additional IOCs and analysis
 - **Notepad++ / Don Ho** — incident disclosure and transparency
 - Scanner generated with assistance from **Claude** (Anthropic)

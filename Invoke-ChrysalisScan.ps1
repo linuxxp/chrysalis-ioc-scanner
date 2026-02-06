@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Chrysalis Backdoor IOC Scanner v1.3
+    Chrysalis Backdoor IOC Scanner v1.4
     Based on Rapid7 research: Lotus Blossom APT / Notepad++ supply chain attack (Jun-Dec 2025)
 
 .DESCRIPTION
@@ -14,9 +14,9 @@
              https://notepad-plus-plus.org/news/hijacked-incident-info-update/
 
 .EXAMPLE
-    .\Check-ChrysalisIOC.ps1
-    .\Check-ChrysalisIOC.ps1 -ReportPath "$env:USERPROFILE\Desktop\chrysalis_report.html"
-    .\Check-ChrysalisIOC.ps1 -SkipEventLogs
+    .\Invoke-ChrysalisScan.ps1
+    .\Invoke-ChrysalisScan.ps1 -ReportPath "$env:USERPROFILE\Desktop\chrysalis_report.html"
+    .\Invoke-ChrysalisScan.ps1 -SkipEventLogs
 #>
 
 [CmdletBinding()]
@@ -120,7 +120,7 @@ function Write-Banner {
 Clear-Host
 Write-Host ''
 Write-Host '   +================================================================+' -ForegroundColor Cyan
-Write-Host '   |        Chrysalis Backdoor - IOC Scanner v1.3                   |' -ForegroundColor Cyan
+Write-Host '   |        Chrysalis Backdoor - IOC Scanner v1.4                   |' -ForegroundColor Cyan
 Write-Host '   |        Lotus Blossom APT / Notepad++ Supply Chain              |' -ForegroundColor Cyan
 Write-Host '   |        Based on Rapid7 Labs and Kaspersky research             |' -ForegroundColor Cyan
 Write-Host '   +================================================================+' -ForegroundColor Cyan
@@ -485,6 +485,73 @@ if (-not $nppFound) {
 }
 
 # ═══════════════════════════════════════════════════════════════════════════════
+# 9b. NOTEPAD++ AUTHENTICODE SIGNATURE
+# ═══════════════════════════════════════════════════════════════════════════════
+if ($nppFound) {
+    Write-Banner '9b. Notepad++ Digital Signature Verification'
+
+    # Check all relevant Notepad++ binaries
+    $nppDir = Split-Path (($nppPaths | Where-Object { Test-Path $_ }) | Select-Object -First 1)
+    $binariesToCheck = @(
+        @{ Name = 'notepad++.exe'; Path = Join-Path $nppDir 'notepad++.exe' }
+        @{ Name = 'GUP.exe (updater)'; Path = Join-Path $nppDir 'updater\GUP.exe' }
+    )
+
+    foreach ($bin in $binariesToCheck) {
+        if (-not (Test-Path $bin.Path)) {
+            Add-Finding -Category 'Signature' -Severity 'INFO' `
+                -Message "$($bin.Name) not found at expected path" `
+                -Detail $bin.Path
+            continue
+        }
+
+        $sig = Get-AuthenticodeSignature $bin.Path -ErrorAction SilentlyContinue
+        if (-not $sig) {
+            Add-Finding -Category 'Signature' -Severity 'WARNING' `
+                -Message "Could not check signature: $($bin.Name)" `
+                -Detail $bin.Path
+            continue
+        }
+
+        $status = $sig.Status
+        $signer = $sig.SignerCertificate.Subject
+        $issuer = $sig.SignerCertificate.Issuer
+        $thumbprint = $sig.SignerCertificate.Thumbprint
+
+        switch ($status) {
+            'Valid' {
+                # Check if signed by the expected publisher (Don Ho / Notepad++)
+                if ($signer -match 'Don Ho|Notepad\+\+') {
+                    Add-Finding -Category 'Signature' -Severity 'CLEAN' `
+                        -Message "$($bin.Name) - Valid signature from legitimate publisher" `
+                        -Detail "Signer: $signer | Thumbprint: $thumbprint"
+                }
+                else {
+                    Add-Finding -Category 'Signature' -Severity 'CRITICAL' `
+                        -Message "$($bin.Name) - Signed by UNEXPECTED publisher!" `
+                        -Detail "Signer: $signer | Issuer: $issuer | Thumbprint: $thumbprint"
+                }
+            }
+            'NotSigned' {
+                Add-Finding -Category 'Signature' -Severity 'WARNING' `
+                    -Message "$($bin.Name) - NOT digitally signed" `
+                    -Detail "Path: $($bin.Path) - legitimate Notepad++ binaries should be signed"
+            }
+            'HashMismatch' {
+                Add-Finding -Category 'Signature' -Severity 'CRITICAL' `
+                    -Message "$($bin.Name) - SIGNATURE HASH MISMATCH! File may be tampered!" `
+                    -Detail "Path: $($bin.Path) | Status: $status"
+            }
+            default {
+                Add-Finding -Category 'Signature' -Severity 'WARNING' `
+                    -Message "$($bin.Name) - Signature status: $status" `
+                    -Detail "Signer: $signer | Path: $($bin.Path)"
+            }
+        }
+    }
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
 # 10. WINDOWS EVENT LOGS
 # ═══════════════════════════════════════════════════════════════════════════════
 if (-not $SkipEventLogs) {
@@ -594,6 +661,204 @@ else {
     Add-Finding -Category 'HostsFile' -Severity 'INFO' `
         -Message 'C2 domains are NOT blocked in hosts file. Consider adding them.' `
         -Detail 'Add lines: 0.0.0.0 api.skycloudcenter.com and 0.0.0.0 api.wiresguard.com'
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 13. STARTUP FOLDERS
+# ═══════════════════════════════════════════════════════════════════════════════
+Write-Banner '13. Startup Folders - Suspicious Entries'
+
+$startupPaths = @(
+    "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup"
+    "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp"
+)
+
+$startupSuspicious = $false
+foreach ($startupDir in $startupPaths) {
+    if (-not (Test-Path $startupDir)) { continue }
+    $startupFiles = Get-ChildItem $startupDir -File -Force -ErrorAction SilentlyContinue
+    foreach ($sf in $startupFiles) {
+        # Skip common safe files
+        if ($sf.Name -match '^\.(ini|desktop)$|^desktop\.ini$') { continue }
+
+        $sfHash = (Get-FileHash $sf.FullName -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash
+        $sfSig = Get-AuthenticodeSignature $sf.FullName -ErrorAction SilentlyContinue
+
+        $sigInfo = 'N/A'
+        if ($sfSig -and $sfSig.SignerCertificate) {
+            $sigInfo = "$($sfSig.Status) - $($sfSig.SignerCertificate.Subject)"
+        }
+        elseif ($sfSig) {
+            $sigInfo = "$($sfSig.Status)"
+        }
+
+        # Check if it matches known Chrysalis artifacts
+        $isMalicious = $false
+        if ($knownHashSet.Contains($sfHash)) { $isMalicious = $true }
+        if ($sf.Name -match 'BluetoothService|log\.dll|update\.exe') { $isMalicious = $true }
+
+        if ($isMalicious) {
+            Add-Finding -Category 'Startup' -Severity 'CRITICAL' `
+                -Message "Malicious file in Startup: $($sf.FullName)" `
+                -Detail "SHA256: $sfHash | Signature: $sigInfo"
+            $startupSuspicious = $true
+        }
+        else {
+            Add-Finding -Category 'Startup' -Severity 'INFO' `
+                -Message "Startup item: $($sf.Name)" `
+                -Detail "Path: $($sf.FullName) | Signature: $sigInfo"
+        }
+    }
+}
+if (-not $startupSuspicious) {
+    Add-Finding -Category 'Startup' -Severity 'CLEAN' -Message 'No suspicious files in Startup folders'
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 14. WMI PERSISTENCE
+# ═══════════════════════════════════════════════════════════════════════════════
+Write-Banner '14. WMI Event Subscriptions - Persistence Check'
+
+$wmiSuspicious = $false
+
+# Check EventFilter objects
+$eventFilters = Get-WmiObject -Namespace 'root\subscription' -Class '__EventFilter' -ErrorAction SilentlyContinue
+if ($eventFilters) {
+    foreach ($ef in $eventFilters) {
+        $query = $ef.Query
+        $filterName = $ef.Name
+
+        # Check if query references known Chrysalis IOCs
+        $isMalicious = $false
+        $matchedIOC = ''
+        if ($query -match 'BluetoothService|USOShared|skycloudcenter|wiresguard|log\.dll|Jdhfv') {
+            $isMalicious = $true
+            $matchedIOC = $Matches[0]
+        }
+
+        if ($isMalicious) {
+            Add-Finding -Category 'WMI' -Severity 'CRITICAL' `
+                -Message "Malicious WMI EventFilter: $filterName" `
+                -Detail "Query: $query (matched: $matchedIOC)"
+            $wmiSuspicious = $true
+        }
+        else {
+            Add-Finding -Category 'WMI' -Severity 'INFO' `
+                -Message "WMI EventFilter found: $filterName" `
+                -Detail "Query: $query"
+        }
+    }
+}
+
+# Check CommandLineEventConsumer objects (most common for APT persistence)
+$cmdConsumers = Get-WmiObject -Namespace 'root\subscription' -Class 'CommandLineEventConsumer' -ErrorAction SilentlyContinue
+if ($cmdConsumers) {
+    foreach ($cc in $cmdConsumers) {
+        $cmdLine = "$($cc.ExecutablePath) $($cc.CommandLineTemplate)"
+
+        $isMalicious = $false
+        if ($cmdLine -match 'BluetoothService|USOShared|AppData\\Bluetooth|log\.dll|skycloudcenter|wiresguard') {
+            $isMalicious = $true
+        }
+
+        if ($isMalicious) {
+            Add-Finding -Category 'WMI' -Severity 'CRITICAL' `
+                -Message "Malicious WMI CommandLineEventConsumer: $($cc.Name)" `
+                -Detail "Command: $cmdLine"
+            $wmiSuspicious = $true
+        }
+        else {
+            Add-Finding -Category 'WMI' -Severity 'INFO' `
+                -Message "WMI CommandLineEventConsumer: $($cc.Name)" `
+                -Detail "Command: $cmdLine"
+        }
+    }
+}
+
+# Check ActiveScriptEventConsumer objects
+$scriptConsumers = Get-WmiObject -Namespace 'root\subscription' -Class 'ActiveScriptEventConsumer' -ErrorAction SilentlyContinue
+if ($scriptConsumers) {
+    foreach ($sc in $scriptConsumers) {
+        $scriptText = $sc.ScriptText
+        if ($scriptText.Length -gt 200) { $scriptText = $scriptText.Substring(0, 200) + '...' }
+
+        $isMalicious = $false
+        if ($scriptText -match 'BluetoothService|USOShared|skycloudcenter|wiresguard') {
+            $isMalicious = $true
+        }
+
+        if ($isMalicious) {
+            Add-Finding -Category 'WMI' -Severity 'CRITICAL' `
+                -Message "Malicious WMI ActiveScriptEventConsumer: $($sc.Name)" `
+                -Detail "Script: $scriptText"
+            $wmiSuspicious = $true
+        }
+        else {
+            Add-Finding -Category 'WMI' -Severity 'INFO' `
+                -Message "WMI ActiveScriptEventConsumer: $($sc.Name)" `
+                -Detail "Script: $scriptText"
+        }
+    }
+}
+
+if (-not $wmiSuspicious -and -not $eventFilters -and -not $cmdConsumers -and -not $scriptConsumers) {
+    Add-Finding -Category 'WMI' -Severity 'CLEAN' -Message 'No WMI event subscriptions found'
+}
+elseif (-not $wmiSuspicious) {
+    Add-Finding -Category 'WMI' -Severity 'CLEAN' -Message 'WMI subscriptions found but none match Chrysalis IOCs'
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 15. WINDOWS FIREWALL LOG
+# ═══════════════════════════════════════════════════════════════════════════════
+Write-Banner '15. Windows Firewall Log - Historical C2 Connections'
+
+$fwLogPaths = @(
+    "$env:SystemRoot\System32\LogFiles\Firewall\pfirewall.log"
+    "$env:SystemRoot\System32\LogFiles\Firewall\domainfw.log"
+    "$env:SystemRoot\System32\LogFiles\Firewall\publicfw.log"
+    "$env:SystemRoot\System32\LogFiles\Firewall\privatefw.log"
+)
+
+$fwLogFound = $false
+$fwC2Hits = 0
+
+foreach ($fwLog in $fwLogPaths) {
+    if (-not (Test-Path $fwLog)) { continue }
+
+    $fwLogFound = $true
+    $logSize = (Get-Item $fwLog -Force -ErrorAction SilentlyContinue).Length
+
+    if ($logSize -eq 0) { continue }
+
+    Write-Host "  Scanning $(Split-Path $fwLog -Leaf) ($([math]::Round($logSize/1KB)) KB)..." -ForegroundColor DarkGray
+
+    # Read log and search for C2 IPs
+    $fwContent = Get-Content $fwLog -ErrorAction SilentlyContinue
+    foreach ($c2ip in $C2_IPs) {
+        $hits = $fwContent | Select-String -Pattern $c2ip -SimpleMatch
+        if ($hits) {
+            foreach ($hit in ($hits | Select-Object -First 10)) {
+                Add-Finding -Category 'FirewallLog' -Severity 'CRITICAL' `
+                    -Message "C2 IP found in firewall log: $c2ip" `
+                    -Detail "$($hit.Line)"
+                $fwC2Hits++
+            }
+            if ($hits.Count -gt 10) {
+                Add-Finding -Category 'FirewallLog' -Severity 'INFO' `
+                    -Message "... and $($hits.Count - 10) more entries for $c2ip"
+            }
+        }
+    }
+}
+
+if (-not $fwLogFound) {
+    Add-Finding -Category 'FirewallLog' -Severity 'INFO' `
+        -Message 'Windows Firewall logging is not enabled or no log files found' `
+        -Detail 'Enable via: netsh advfirewall set allprofiles logging filename %SystemRoot%\System32\LogFiles\Firewall\pfirewall.log'
+}
+elseif ($fwC2Hits -eq 0) {
+    Add-Finding -Category 'FirewallLog' -Severity 'CLEAN' -Message 'No C2 IPs found in firewall logs'
 }
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -735,7 +1000,7 @@ $rowsHtml
 </tbody>
 </table>
 
-<p style="color:#555;margin-top:40px;text-align:center;">Generated by Chrysalis IOC Scanner v1.3</p>
+<p style="color:#555;margin-top:40px;text-align:center;">Generated by Chrysalis IOC Scanner v1.4</p>
 </body>
 </html>
 "@
