@@ -214,4 +214,3 @@ MIT License — free to use, modify, and distribute.
 - **Rapid7 Labs** — original Chrysalis backdoor analysis
 - **Kaspersky** — additional IOCs and analysis
 - **Notepad++ / Don Ho** — incident disclosure and transparency
-- Scanner generated with assistance from **Claude** (Anthropic)
