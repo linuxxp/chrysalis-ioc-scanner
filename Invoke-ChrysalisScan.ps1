@@ -8,7 +8,6 @@
     Checks for indicators of compromise related to the Chrysalis backdoor.
 
 .NOTES
-    Author:  Generated with Claude (Anthropic)
     Date:    2026-02-06
     Sources: https://www.rapid7.com/blog/post/tr-chrysalis-backdoor-dive-into-lotus-blossoms-toolkit/
              https://notepad-plus-plus.org/news/hijacked-incident-info-update/
